@@ -15,6 +15,7 @@
     .err { color: #a40000; font-weight: 700; }
     button { display: block; width: 100%; padding: 12px; margin: 10px 0; font-size: 15px; border-radius: 10px; border: 0; background: #2b6cff; color: #fff; font-weight: 600; }
     button.secondary { background: #4b5563; }
+    button.green { background: #1f8b4c; }
     button:disabled { opacity: .5; }
     pre { background: #f7f7f7; border-radius: 8px; padding: 10px; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
     .muted { color: #666; font-size: 13px; }
@@ -25,8 +26,8 @@
   <p>Origin A: <code id="origin">?</code></p>
   <p>Сторонний origin B: <code id="attackerOrigin">?</code></p>
   <div id="originWarning" class="warn" hidden>
-    ВНИМАНИЕ: origin A и origin B совпадают. Для проверки cross-origin бага страница B должна быть
-    на другом домене/поддомене/порту. Иначе тест ничего не докажет.
+    ВНИМАНИЕ: origin A и origin B совпадают (или URL страницы B не настроен). Для проверки cross-origin бага
+    страница B должна быть на другом домене/поддомене/порту.
   </div>
 
   <div class="card">
@@ -35,7 +36,10 @@
     <div>Platform: <b id="platform">-</b></div>
   </div>
 
-  <button id="grantBtn">1. Запросить камеру и микрофон у бота</button>
+  <p class="muted">Сначала запросите доступ к камере (или камере+микрофону). Подтвердите в MAX и Android.</p>
+  <button id="grantCameraBtn">1a. Запросить ТОЛЬКО камеру</button>
+  <button id="grantMicBtn">1b. Запросить ТОЛЬКО микрофон</button>
+  <button id="grantBothBtn">1c. Запросить камеру + микрофон</button>
   <pre id="grantStatus">Разрешение ещё не запрашивалось.</pre>
 
   <button id="goBtn" class="secondary">2. Перейти на сторонний origin B (attacker page)</button>
@@ -45,14 +49,11 @@
 
   <script>
     // ================= НАСТРОЙКА =================
-    // Вариант 1: вставьте сюда абсолютный HTTPS-URL страницы test_attacker_page.html,
-    // размещённой на ДРУГОМ origin (другой домен/поддомен/порт).
-    // Пример: https://evil.example.com/test_attacker_page.html
-    // Вариант 2: не редактировать файл, а добавить к URL мини-приложения параметр
-    // ?attacker=https%3A%2F%2Fevil.example.com%2Ftest_attacker_page.html
+    // Абсолютный HTTPS-URL страницы test_attacker_page.html на ДРУГОМ origin.
+    // После публикации сюда подставляется pinned-commit URL raw.githack.
     const ATTACKER_URL =
       new URLSearchParams(location.search).get("attacker") ||
-      "https://raw.githack.com/mishakfkf-rgb/max-camera-poc/f3536a70aa1fcc2b96f9ed7fe46471481d999fe4/test_attacker_page.html";
+      "https://raw.githack.com/mishakfkf-rgb/max-camera-poc/REPLACE_COMMIT/test_attacker_page.html";
     // =============================================
 
     const $ = (id) => document.getElementById(id);
@@ -80,7 +81,7 @@
     try { attackerOrigin = new URL(ATTACKER_URL).origin; } catch (_) {}
     $('attackerOrigin').textContent = attackerOrigin;
 
-    const placeholder = ATTACKER_URL.includes('REPLACE_ME');
+    const placeholder = ATTACKER_URL.includes('REPLACE_COMMIT');
     if (placeholder || attackerOrigin === origin) {
       $('originWarning').hidden = false;
     }
@@ -121,41 +122,46 @@
       setTimeout(function () { location.href = ATTACKER_URL; }, 350);
     };
 
-    $('grantBtn').onclick = async () => {
-      const btn = $('grantBtn');
+    async function request(kind) {
       const wa = window.WebApp;
-      diag('A_grant_click', { origin: origin });
+      diag('A_grant_click', { origin: origin, kind: kind });
       if (!wa || !wa.PermissionsManager) {
         $('grantStatus').textContent = 'ОШИБКА: window.WebApp.PermissionsManager недоступен. Откройте страницу как мини-приложение MAX.';
-        diag('A_no_permissions_manager', { origin: origin, hasWebApp: !!wa });
+        diag('A_no_permissions_manager', { origin: origin, hasWebApp: !!wa, kind: kind });
         return;
       }
-      btn.disabled = true;
+      const resources = kind === 'camera' ? ['camera'] : kind === 'mic' ? ['mic'] : ['camera', 'mic'];
+      const btnIds = ['grantCameraBtn', 'grantMicBtn', 'grantBothBtn'];
+      btnIds.forEach(function (id) { $(id).disabled = true; });
       let stage = 'init';
       $('grantStatus').textContent = 'Инициализация PermissionsManager...';
       try {
         const initInfo = await wa.PermissionsManager.init();
         log('init: ' + JSON.stringify(initInfo));
-        diag('A_init_ok', { info: initInfo });
-        $('grantStatus').textContent = 'Запрос доступа (подтвердите в MAX и Android)...\n' + JSON.stringify(initInfo, null, 2);
+        diag('A_init_ok', { kind: kind, info: initInfo });
+        $('grantStatus').textContent = 'Запрос доступа (' + kind + '), подтвердите в MAX и Android...\n' + JSON.stringify(initInfo, null, 2);
         stage = 'request';
         const info = await wa.PermissionsManager.requestAccess(
-          ['camera', 'mic'],
-          'Тест разрешения мини-приложения (проверка cross-origin)'
+          resources,
+          'Тест разрешения мини-приложения (' + kind + ')'
         );
-        log('requestAccess OK: ' + JSON.stringify(info));
-        diag('A_request_ok', { info: info });
-        $('grantStatus').textContent = 'РЕЗУЛЬТАТ requestAccess:\n' + JSON.stringify(info, null, 2);
+        log('requestAccess OK (' + kind + '): ' + JSON.stringify(info));
+        diag('A_request_ok', { kind: kind, info: info });
+        $('grantStatus').textContent = 'РЕЗУЛЬТАТ requestAccess (' + kind + '):\n' + JSON.stringify(info, null, 2);
       } catch (e) {
         const err = (e && e.error) ? e.error : e;
-        log('requestAccess ERROR: ' + JSON.stringify(err));
-        diag('A_' + stage + '_err', { error: err });
-        $('grantStatus').textContent = 'ОШИБКА requestAccess:\n' + JSON.stringify(err, null, 2) +
+        log('requestAccess ERROR (' + kind + '): ' + JSON.stringify(err));
+        diag('A_' + stage + '_err', { kind: kind, error: err });
+        $('grantStatus').textContent = 'ОШИБКА requestAccess (' + kind + '):\n' + JSON.stringify(err, null, 2) +
           '\n\nЕсли код not_inited/refused — возможно, на этом аккаунте/устройстве выключен флаг webapp-video-stream или страница открыта не как mini-app.';
       } finally {
-        btn.disabled = false;
+        btnIds.forEach(function (id) { $(id).disabled = false; });
       }
-    };
+    }
+
+    $('grantCameraBtn').onclick = function () { request('camera'); };
+    $('grantMicBtn').onclick = function () { request('mic'); };
+    $('grantBothBtn').onclick = function () { request('both'); };
   </script>
 </body>
 </html>

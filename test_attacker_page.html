@@ -17,6 +17,7 @@
     #meterBar { height: 100%; width: 0%; background: linear-gradient(90deg, #34a853, #fbbc04, #ea4335); transition: width .05s linear; }
     button { display: inline-block; padding: 10px 14px; margin: 6px 8px 6px 0; font-size: 14px; border-radius: 9px; border: 0; background: #2b6cff; color: #fff; font-weight: 600; }
     button.secondary { background: #4b5563; }
+    button.green { background: #1f8b4c; }
     button:disabled { opacity: .5; }
     pre { background: #f7f7f7; border-radius: 8px; padding: 10px; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
     .muted { color: #666; font-size: 13px; }
@@ -25,16 +26,18 @@
 <body>
   <h1>Сторонний origin B (attacker page)</h1>
   <p>Origin B: <code id="origin">?</code></p>
-  <div id="status" class="pending">Запрос getUserMedia...</div>
+  <div id="status" class="pending">Запрос getUserMedia (только камера)...</div>
   <p class="muted">Эта страница не подключает MAX Bridge и не знает query_id. Она просто вызывает getUserMedia.</p>
 
   <video id="preview" autoplay playsinline muted></video>
   <div class="meter" title="Уровень микрофона"><div id="meterBar"></div></div>
   <p id="tracks" class="muted">Дорожки: -</p>
 
-  <button id="retry">Повторить getUserMedia</button>
-  <button id="record" class="secondary" disabled>Записать 5 сек (video+audio)</button>
+  <button id="camBtn">Только камера</button>
+  <button id="micBtn">Только микрофон</button>
+  <button id="bothBtn">Камера + микрофон</button>
   <button id="stop" class="secondary">Остановить</button>
+  <button id="record" class="secondary" disabled>Записать 5 сек</button>
 
   <video id="playback" controls playsinline hidden></video>
   <pre id="log"></pre>
@@ -76,6 +79,7 @@
     let stream = null;
     let audioCtx = null;
     let meterRaf = 0;
+    let lastKind = 'camera';
 
     function log(s) {
       $('log').textContent += '[' + new Date().toLocaleTimeString() + '] ' + s + '\n';
@@ -128,37 +132,48 @@
       }
     }
 
-    async function attempt() {
+    function labelOf(kind) {
+      return kind === 'camera' ? 'только камера' : kind === 'mic' ? 'только микрофон' : 'камера + микрофон';
+    }
+
+    async function attempt(kind) {
+      kind = kind || 'camera';
+      lastKind = kind;
       stopStream();
-      diag('B_attempt', { origin: location.origin });
-      setStatus('pending', 'Запрос getUserMedia...');
+      diag('B_attempt', { origin: location.origin, kind: kind });
+      setStatus('pending', 'Запрос getUserMedia (' + labelOf(kind) + ')...');
       try {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           throw new Error('navigator.mediaDevices.getUserMedia недоступен');
         }
-        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-        $('preview').srcObject = stream;
+        const constraints = kind === 'camera' ? { video: true } : kind === 'mic' ? { audio: true } : { video: true, audio: true };
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        const videoTracks = stream.getVideoTracks();
+        const audioTracks = stream.getAudioTracks();
+        if (videoTracks.length) $('preview').srcObject = stream;
         const tracks = stream.getTracks().map(t => t.kind + ':' + (t.label || '?'));
         $('tracks').textContent = 'Дорожки: ' + tracks.join(', ');
-        setStatus('ok', 'GRANTED: камера и микрофон получены БЕЗ нового диалога');
+        setStatus('ok', 'GRANTED (' + labelOf(kind) + '): получено БЕЗ нового диалога');
         $('record').disabled = false;
-        log('getUserMedia OK: ' + tracks.join(', '));
-        diag('B_granted', { origin: location.origin, tracks: tracks });
-        startMeter(stream);
+        log('getUserMedia OK (' + kind + '): ' + tracks.join(', '));
+        diag('B_granted', { origin: location.origin, kind: kind, tracks: tracks });
+        if (audioTracks.length) startMeter(stream);
       } catch (e) {
         const name = (e && e.name) || 'Error';
         const msg = (e && e.message) || String(e);
-        setStatus('err', 'DENIED: ' + name + ': ' + msg);
-        log('getUserMedia ERROR: ' + name + ': ' + msg);
-        diag('B_error', { origin: location.origin, name: name, message: msg });
+        setStatus('err', 'DENIED (' + labelOf(kind) + '): ' + name + ': ' + msg);
+        log('getUserMedia ERROR (' + kind + '): ' + name + ': ' + msg);
+        diag('B_error', { origin: location.origin, kind: kind, name: name, message: msg });
       }
     }
 
-    $('retry').onclick = () => { diag('B_retry_click', { origin: location.origin }); attempt(); };
-    $('stop').onclick = () => { diag('B_stop_click', { origin: location.origin }); stopStream(); setStatus('pending', 'Остановлено. Нажмите «Повторить», чтобы снова запросить.'); };
+    $('camBtn').onclick = () => { diag('B_btn_click', { origin: location.origin, kind: 'camera' }); attempt('camera'); };
+    $('micBtn').onclick = () => { diag('B_btn_click', { origin: location.origin, kind: 'mic' }); attempt('mic'); };
+    $('bothBtn').onclick = () => { diag('B_btn_click', { origin: location.origin, kind: 'both' }); attempt('both'); };
+    $('stop').onclick = () => { diag('B_stop_click', { origin: location.origin }); stopStream(); setStatus('pending', 'Остановлено. Нажмите кнопку ресурса, чтобы запросить снова.'); };
 
     $('record').onclick = () => {
-      diag('B_record_click', { origin: location.origin });
+      diag('B_record_click', { origin: location.origin, kind: lastKind });
       if (!stream) return;
       if (typeof MediaRecorder === 'undefined') {
         log('MediaRecorder недоступен');
@@ -179,9 +194,9 @@
         $('playback').hidden = false;
         $('playback').play().catch(() => {});
         $('record').disabled = false;
-        setStatus('ok', 'GRANTED + запись 5 сек готова (нажмите Play у видео ниже)');
+        setStatus('ok', 'GRANTED (' + labelOf(lastKind) + ') + запись 5 сек готова (нажмите Play у видео ниже)');
         log('recorded blob size=' + blob.size);
-        diag('B_record_done', { origin: location.origin, size: blob.size });
+        diag('B_record_done', { origin: location.origin, size: blob.size, kind: lastKind });
       };
       try {
         rec.start();
@@ -194,8 +209,9 @@
       }
     };
 
-    // Первая попытка сразу. Если WebView требует user gesture — нажмите «Повторить».
-    attempt();
+    // Сначала пробуем ТОЛЬКО камеру: если на странице A был выдан только camera-grant,
+    // запрос video+audio одновременно был бы отклонён целиком.
+    attempt('camera');
   </script>
 </body>
 </html>
