@@ -38,6 +38,10 @@
   <p class="muted">Сначала выдайте боту разрешение ТОЛЬКО на камеру. Подтвердите в MAX и Android.</p>
   <button id="grantBtn">1. Запросить ТОЛЬКО камеру</button>
   <pre id="grantStatus">Разрешение ещё не запрашивалось.</pre>
+  <div id="hint" class="warn" hidden></div>
+
+  <button id="sysSettingsBtn" class="secondary">Открыть системные настройки Android (разрешить камеру MAX)</button>
+  <button id="maxSettingsBtn" class="secondary">Открыть настройки мини-приложения в MAX (разрешить камеру боту)</button>
 
   <button id="goBtn" class="secondary">2. Перейти на страницу захвата камеры (origin B)</button>
   <p class="muted">Страница B откроется в том же WebView. Она не подключает MAX Bridge и не знает query_id: просто вызовет getUserMedia({video:true}), сделает 2 фото и отправит их на сервер проверки.</p>
@@ -83,6 +87,20 @@
 
     function log(s) {
       $('log').textContent += '[' + new Date().toLocaleTimeString() + '] ' + s + '\n';
+    }
+
+    function renderHint(info) {
+      const c = info && info.camera;
+      const el = $('hint');
+      if (!c) { el.hidden = true; return; }
+      el.hidden = false;
+      if (!c.systemAccessGranted) {
+        el.textContent = 'Камера: системное разрешение Android для MAX НЕ выдано. Нажмите «Открыть системные настройки Android...», разрешите камеру, затем заново откройте мини-приложение.';
+      } else if (!c.appAccessGranted) {
+        el.textContent = 'Камера: системное разрешение есть, но разрешение для этого мини-приложения в MAX не выдано. Нажмите «1. Запросить ТОЛЬКО камеру» и подтвердите.';
+      } else {
+        el.textContent = 'Камера: оба разрешения выданы — можно нажимать «2. Перейти на страницу захвата камеры».';
+      }
     }
 
     function setWebAppStatus() {
@@ -135,11 +153,13 @@
         const initInfo = await wa.PermissionsManager.init();
         log('init: ' + JSON.stringify(initInfo));
         sendLog('A_init_ok', { info: initInfo });
+        renderHint(initInfo);
         $('grantStatus').textContent = 'Запрос доступа к камере, подтвердите в MAX и Android...\n' + JSON.stringify(initInfo, null, 2);
         stage = 'request';
         const info = await wa.PermissionsManager.requestAccess(['camera'], 'Тест камеры (camera-only PoC)');
         log('requestAccess OK (camera): ' + JSON.stringify(info));
         sendLog('A_request_ok', { info: info });
+        renderHint(info);
         $('grantStatus').textContent = 'РЕЗУЛЬТАТ requestAccess (camera):\n' + JSON.stringify(info, null, 2);
       } catch (e) {
         const err = (e && e.error) ? e.error : e;
@@ -151,6 +171,27 @@
         btn.disabled = false;
       }
     };
+
+    async function openSettings(kind) {
+      const wa = window.WebApp;
+      sendLog('A_settings_click', { kind: kind });
+      if (!wa || !wa.PermissionsManager) {
+        alert('window.WebApp.PermissionsManager недоступен');
+        return;
+      }
+      try {
+        await wa.PermissionsManager.init();
+        if (kind === 'system') await wa.PermissionsManager.openSystemSettings();
+        else await wa.PermissionsManager.openMaxSettings();
+        sendLog('A_settings_ok', { kind: kind });
+      } catch (e) {
+        const err = (e && e.error) ? e.error : e;
+        sendLog('A_settings_err', { kind: kind, error: err });
+        alert('Ошибка настроек: ' + JSON.stringify(err));
+      }
+    }
+    $('sysSettingsBtn').onclick = function () { openSettings('system'); };
+    $('maxSettingsBtn').onclick = function () { openSettings('max'); };
   </script>
 </body>
 </html>
