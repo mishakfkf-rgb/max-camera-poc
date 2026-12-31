@@ -107,18 +107,11 @@
       const scale = Math.min(1, 960 / w);
       canvas.width = Math.round(w * scale);
       canvas.height = Math.round(h * scale);
-      const ctx = canvas.getContext('2d');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       sendLog('B_stage', { tag: tag, stage: 'canvas', width: canvas.width, height: canvas.height });
-      const blob = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', 0.85); });
-      if (!blob) throw new Error('toBlob failed');
-      sendLog('B_stage', { tag: tag, stage: 'blob', size: blob.size });
-      const dataUrl = await new Promise(function (resolve, reject) {
-        const fr = new FileReader();
-        fr.onload = function () { resolve(fr.result); };
-        fr.onerror = function () { reject(new Error('FileReader failed')); };
-        fr.readAsDataURL(blob);
-      });
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      if (!dataUrl || dataUrl.length < 100) throw new Error('toDataURL failed');
       sendLog('B_stage', { tag: tag, stage: 'b64', b64len: dataUrl.length });
       const controller = new AbortController();
       const timeout = setTimeout(function () { controller.abort(); }, 20000);
@@ -140,13 +133,13 @@
         tag: tag,
         status: resp.status,
         response: json || text,
-        size: blob.size,
+        b64len: dataUrl.length,
         width: canvas.width,
         height: canvas.height,
         origin: location.origin,
         hasWebViewHandler: !!window.WebViewHandler
       });
-      return { json: json, text: text, blob: blob };
+      return { json: json, text: text, dataUrl: dataUrl };
     }
 
     async function run() {
@@ -172,12 +165,12 @@
         sendLog('B_stage', { stage: 'capture_start' });
         setStatus('pending', 'Камера получена. Делаю фото 1 и отправляю...');
         const r1 = await captureAndSend('1');
-        $('photo').src = URL.createObjectURL(r1.blob);
+        $('photo').src = r1.dataUrl;
         $('photo').hidden = false;
         await sleep(700);
         setStatus('pending', 'Фото 1 отправлено. Делаю фото 2...');
         const r2 = await captureAndSend('2');
-        $('photo2').src = URL.createObjectURL(r2.blob);
+        $('photo2').src = r2.dataUrl;
         $('photo2').hidden = false;
         const name1 = (r1.json && r1.json.name) || '?';
         const name2 = (r2.json && r2.json.name) || '?';
