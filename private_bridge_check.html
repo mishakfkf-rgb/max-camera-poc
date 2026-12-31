@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MAX private bridge check</title>
+  <script src="https://st.max.ru/js/max-web-app.js"></script>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding: 16px; line-height: 1.4; }
+    h1 { font-size: 19px; margin: 0 0 12px; }
+    code { background: #f1f1f1; padding: 1px 4px; border-radius: 4px; word-break: break-all; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 12px; margin: 10px 0; }
+    .ok { color: #116b2f; font-weight: 700; }
+    .bad { color: #a40000; font-weight: 700; }
+    .warn { background: #fff3cd; border: 1px solid #ffd966; border-radius: 8px; padding: 10px; margin: 10px 0; }
+    button { display: block; width: 100%; padding: 13px; margin: 10px 0; font-size: 15px; border-radius: 10px; border: 0; background: #2b6cff; color: #fff; font-weight: 700; }
+    button:disabled { opacity: .5; }
+    pre { background: #f7f7f7; border-radius: 8px; padding: 10px; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+    .muted { color: #666; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h1>MAX private bridge check (26.46.1)</h1>
+  <p>Origin: <code id="origin">?</code></p>
+
+  <div class="card">
+    <div>WebApp: <b id="webapp">проверка...</b></div>
+    <div>WebViewHandler: <b id="wvh">проверка...</b></div>
+    <div>PrivateWebViewHandler: <b id="pwvh">проверка...</b></div>
+    <div>query_id: <b id="qid">проверка...</b></div>
+    <div>Platform: <b id="platform">-</b></div>
+  </div>
+
+  <div id="verdict" class="warn">Проверка...</div>
+
+  <button id="runBtn" disabled>Проверить приватные методы</button>
+  <p class="muted">Проверяются WebAppVerifyTrustedDevice (бит 2) и WebAppVerifyMobileId (бит 0). Для MobileId нужна сотовая сеть.</p>
+
+  <div class="card">
+    <div><b>WebAppVerifyTrustedDevice</b></div>
+    <pre id="tdOut">не проверялось</pre>
+  </div>
+  <div class="card">
+    <div><b>WebAppVerifyMobileId</b></div>
+    <pre id="miOut">не проверялось</pre>
+  </div>
+
+  <pre id="log"></pre>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const LOG_URL = "https://gorgeous-noticed-knit-housewares.trycloudflare.com/log";
+    const origin = location.origin;
+    $('origin').textContent = origin;
+
+    function sendLog(event, data) {
+      const payload = JSON.stringify(Object.assign({ page: "diag-private", event: event, t: Date.now(), origin: origin }, data || {}));
+      try {
+        fetch(LOG_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain" },
+          body: payload,
+          keepalive: true
+        }).catch(function () {});
+      } catch (_) {}
+    }
+
+    function log(s) {
+      $('log').textContent += '[' + new Date().toLocaleTimeString() + '] ' + s + '\n';
+    }
+
+    function shortJson(obj) {
+      try {
+        const s = typeof obj === 'string' ? obj : JSON.stringify(obj);
+        return s.length > 2000 ? s.slice(0, 2000) + '... (truncated)' : s;
+      } catch (_) {
+        return String(obj);
+      }
+    }
+
+    let hasPrivate = false;
+    let webAppReady = false;
+    let queryId = null;
+    const pending = new Map();
+
+    function handlePrivateEvent(name, data) {
+      let obj = data;
+      if (typeof data === 'string') {
+        try { obj = JSON.parse(data); } catch (_) {}
+      }
+      log('PrivateWebApp event: ' + name + ' ' + shortJson(obj));
+      const reqId = obj && (obj.requestId || obj.request_id);
+      if (reqId && pending.has(reqId)) {
+        const p = pending.get(reqId);
+        clearTimeout(p.timer);
+        pending.delete(reqId);
+        p.resolve({ name: name, data: obj, timeout: false });
+        return;
+      }
+      // Если requestId не пришёл, завершаем первый ожидающий вызов с тем же именем.
+      for (const [id, p] of pending.entries()) {
+        if (p.name === name) {
+          clearTimeout(p.timer);
+          pending.delete(id);
+          p.resolve({ name: name, data: obj, timeout: false });
+          return;
+        }
+      }
+    }
+
+    window.PrivateWebApp = {
+      sendEvent: function (name, data) {
+        handlePrivateEvent(name, data);
+      }
+    };
+
+    function probe(name, payload, timeoutMs) {
+      return new Promise(function (resolve) {
+        const requestId = payload.requestId;
+        const timer = setTimeout(function () {
+          pending.delete(requestId);
+          resolve({ name: name, data: null, timeout: true });
+        }, timeoutMs || 6000);
+        pending.set(requestId, { name: name, resolve: resolve, timer: timer });
+        try {
+          window.PrivateWebViewHandler.postEvent(name, JSON.stringify(payload));
+        } catch (e) {
+          clearTimeout(timer);
+          pending.delete(requestId);
+          resolve({ name: name, data: { error: String(e) }, timeout: false });
+        }
+      });
+    }
+
+    function setStatus(id, text, ok) {
+      const el = $(id);
+      el.textContent = text;
+      el.className = ok ? 'ok' : 'bad';
+    }
+
+    function checkPresence() {
+      const wa = window.WebApp;
+      const wvh = typeof window.WebViewHandler !== 'undefined' && window.WebViewHandler !== null;
+      const pwvh = typeof window.PrivateWebViewHandler !== 'undefined' && window.PrivateWebViewHandler !== null;
+      hasPrivate = pwvh;
+      webAppReady = !!wa;
+      queryId = wa && wa.initDataUnsafe ? wa.initDataUnsafe.query_id : null;
+
+      setStatus('webapp', wa ? 'есть' : 'НЕТ', !!wa);
+      setStatus('wvh', wvh ? 'есть' : 'НЕТ', wvh);
+      setStatus('pwvh', pwvh ? 'ЕСТЬ' : 'НЕТ', pwvh);
+      setStatus('qid', queryId ? 'есть' : 'НЕТ', !!queryId);
+      $('platform').textContent = wa && wa.platform ? wa.platform : '-';
+
+      if (pwvh) {
+        $('verdict').textContent = 'PrivateWebViewHandler присутствует. Нажмите «Проверить приватные методы».';
+        $('runBtn').disabled = false;
+      } else {
+        $('verdict').textContent = 'PrivateWebViewHandler отсутствует: у этого бота не включён webapp-pr/webapp-pr-v2 (или страница открыта не в mini-app). End-to-end PoC на этом боте невозможен без серверного флага.';
+      }
+
+      sendLog('D_load', {
+        hasWebApp: !!wa,
+        hasWebViewHandler: wvh,
+        hasPrivateWebViewHandler: pwvh,
+        hasQueryId: !!queryId,
+        platform: wa && wa.platform ? wa.platform : null,
+        userAgent: navigator.userAgent
+      });
+    }
+
+    function summarizeTrusted(r) {
+      if (r.timeout) return 'TIMEOUT: ответа нет (бит 2 не включён, либо ключ/делегат недоступен)';
+      const d = r.data || {};
+      if (d.signature) return 'OK: signature length=' + String(d.signature).length + ', requestId=' + (d.requestId || '?');
+      return 'Ответ: ' + shortJson(d);
+    }
+
+    function summarizeMobile(r) {
+      if (r.timeout) return 'TIMEOUT: ответа нет (бит 0 не включён, либо метод недоступен)';
+      const d = r.data || {};
+      if (d.error) return 'ERROR: ' + shortJson(d.error);
+      if (d.statusCode !== undefined) {
+        const hdr = d.headers ? Object.keys(d.headers).join(', ') : '';
+        return 'OK: status=' + d.statusCode + ', dataLength=' + String(d.data || '').length + ', headers=[' + hdr + ']';
+      }
+      return 'Ответ: ' + shortJson(d);
+    }
+
+    $('runBtn').onclick = async function () {
+      if (!hasPrivate) return;
+      const btn = $('runBtn');
+      btn.disabled = true;
+      $('tdOut').textContent = 'проверка...';
+      $('miOut').textContent = 'проверка...';
+
+      const tdReq = 'diag-td-' + Date.now();
+      const td = await probe('WebAppVerifyTrustedDevice', {
+        requestId: tdReq,
+        data: btoa('diag-test')
+      }, 6000);
+      $('tdOut').textContent = summarizeTrusted(td);
+      sendLog('D_td', { requestId: tdReq, timeout: !!td.timeout, hasSignature: !!(td.data && td.data.signature), error: td.data && td.data.error ? shortJson(td.data.error) : null });
+
+      const miReq = 'diag-mi-' + Date.now();
+      const mi = await probe('WebAppVerifyMobileId', {
+        requestId: miReq,
+        url: 'https://httpbin.org/get'
+      }, 8000);
+      $('miOut').textContent = summarizeMobile(mi);
+      sendLog('D_mi', {
+        requestId: miReq,
+        timeout: !!mi.timeout,
+        statusCode: mi.data && mi.data.statusCode !== undefined ? mi.data.statusCode : null,
+        dataLength: mi.data && mi.data.data ? String(mi.data.data).length : 0,
+        headerNames: mi.data && mi.data.headers ? Object.keys(mi.data.headers) : [],
+        error: mi.data && mi.data.error ? shortJson(mi.data.error) : null
+      });
+
+      const tdOk = !td.timeout && !!(td.data && td.data.signature);
+      const miOk = !mi.timeout && !!(mi.data && mi.data.statusCode !== undefined);
+      $('verdict').textContent = 'Итог: TrustedDevice=' + (tdOk ? 'РАБОТАЕТ' : 'нет') + ', MobileId=' + (miOk ? 'РАБОТАЕТ' : 'нет') + '.';
+      btn.disabled = false;
+    };
+
+    setTimeout(checkPresence, 200);
+  </script>
+</body>
+</html>
