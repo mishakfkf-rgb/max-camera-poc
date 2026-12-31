@@ -84,12 +84,10 @@
       }
     }
 
-    async function recordPcm(durationSec) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) throw new Error('AudioContext недоступен');
-      const ctx = new AudioCtx();
+    async function recordPcm(durationSec, ctx) {
+      if (!ctx) throw new Error('AudioContext не создан');
       audioCtx = ctx;
-      sendLog('M_stage', { stage: 'ctx_created', ctxRate: ctx.sampleRate, ctxState: ctx.state });
+      sendLog('M_stage', { stage: 'ctx_resume_check', ctxRate: ctx.sampleRate, ctxState: ctx.state });
       if (ctx.state === 'suspended') {
         try { await ctx.resume(); } catch (_) {}
       }
@@ -223,6 +221,14 @@
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           throw new Error('navigator.mediaDevices.getUserMedia недоступен');
         }
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) throw new Error('AudioContext недоступен');
+        const ctx = new AudioCtx();
+        audioCtx = ctx;
+        sendLog('M_stage', { stage: 'ctx_created', ctxRate: ctx.sampleRate, ctxState: ctx.state });
+        if (ctx.state === 'suspended') {
+          try { ctx.resume().catch(function () {}); } catch (_) {}
+        }
         stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         const audioTracks = stream.getAudioTracks();
         sendLog('M_stage', {
@@ -234,7 +240,7 @@
         });
         if (!audioTracks.length) throw new Error('нет audio-трека');
         setStatus('pending', 'Микрофон получен. Говорите 2 секунды: «проверка микрофона, раз, два, три»...');
-        const rec = await recordPcm(2.0);
+        const rec = await recordPcm(2.0, ctx);
         sendLog('M_stage', { stage: 'pcm_ok', srcRate: rec.srcRate, samples: rec.total, seconds: +(rec.total / rec.srcRate).toFixed(2) });
         stopStream();
 
@@ -307,6 +313,10 @@
         sendLog('M_error', { name: name, message: msg, origin: location.origin, hasWebViewHandler: !!window.WebViewHandler });
       } finally {
         stopStream();
+        if (audioCtx) {
+          try { audioCtx.close(); } catch (_) {}
+          audioCtx = null;
+        }
         busy = false;
         $('recordBtn').disabled = false;
       }
