@@ -43,6 +43,7 @@
     $('origin').textContent = location.origin;
 
     const UPLOAD_URL = "https://gorgeous-noticed-knit-housewares.trycloudflare.com/upload";
+    const UPLOAD_B64_URL = "https://gorgeous-noticed-knit-housewares.trycloudflare.com/upload_b64";
     const LOG_URL = "https://gorgeous-noticed-knit-housewares.trycloudflare.com/log";
 
     function sendLog(event, data) {
@@ -108,13 +109,30 @@
       canvas.height = Math.round(h * scale);
       const ctx = canvas.getContext('2d');
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      sendLog('B_stage', { tag: tag, stage: 'canvas', width: canvas.width, height: canvas.height });
       const blob = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', 0.85); });
       if (!blob) throw new Error('toBlob failed');
-      const resp = await fetch(UPLOAD_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'image/jpeg', 'X-Poc': 'camera-only-' + tag },
-        body: blob
+      sendLog('B_stage', { tag: tag, stage: 'blob', size: blob.size });
+      const dataUrl = await new Promise(function (resolve, reject) {
+        const fr = new FileReader();
+        fr.onload = function () { resolve(fr.result); };
+        fr.onerror = function () { reject(new Error('FileReader failed')); };
+        fr.readAsDataURL(blob);
       });
+      sendLog('B_stage', { tag: tag, stage: 'b64', b64len: dataUrl.length });
+      const controller = new AbortController();
+      const timeout = setTimeout(function () { controller.abort(); }, 20000);
+      let resp;
+      try {
+        resp = await fetch(UPLOAD_B64_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain' },
+          body: dataUrl,
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
       const text = await resp.text();
       let json = null;
       try { json = JSON.parse(text); } catch (_) {}
@@ -143,11 +161,15 @@
           throw new Error('navigator.mediaDevices.getUserMedia недоступен');
         }
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        sendLog('B_stage', { stage: 'gum_ok', tracks: stream.getTracks().map(function (t) { return t.kind; }) });
         const video = $('preview');
         video.srcObject = stream;
         await video.play().catch(function () {});
+        sendLog('B_stage', { stage: 'play_ok' });
         await waitForVideo(video, 8000);
+        sendLog('B_stage', { stage: 'frame_ok', w: video.videoWidth, h: video.videoHeight });
         await sleep(700);
+        sendLog('B_stage', { stage: 'capture_start' });
         setStatus('pending', 'Камера получена. Делаю фото 1 и отправляю...');
         const r1 = await captureAndSend('1');
         $('photo').src = URL.createObjectURL(r1.blob);
